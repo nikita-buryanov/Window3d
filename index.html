@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Window into 3D</title>
+<style>
+  html,body{margin:0;height:100%;background:#05060a;color:#e8f6ff;font:15px/1.4 system-ui,sans-serif;overflow:hidden;touch-action:none}
+  canvas{display:block}
+  #ui{position:fixed;inset:auto 0 0 0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:linear-gradient(transparent,#05060acc)}
+  button{font:600 14px system-ui;border:0;border-radius:22px;padding:11px 16px;background:#16324a;color:#e8f6ff}
+  button.main{background:#ff3d7f}
+  label{font-size:12px;display:flex;flex-direction:column;gap:2px;flex:1 1 120px}
+  input[type=range]{accent-color:#ff3d7f}
+  #status{position:fixed;top:calc(10px + env(safe-area-inset-top));left:12px;font-size:12px;opacity:.8}
+  video{position:fixed;top:calc(10px + env(safe-area-inset-top));right:10px;width:90px;border-radius:8px;transform:scaleX(-1);opacity:.85;display:none}
+  #start{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:#05060aee}
+  #start h1{font-size:30px;margin:0 0 8px}
+  #start p{max-width:340px;opacity:.8;margin:0 auto 18px}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted></video>
+<div id="status">Drag to look around</div>
+
+<div id="ui">
+  <label>Strength <input id="gain" type="range" min="0.5" max="3" step="0.1" value="1.4"></label>
+  <label>Screen height (cm) <input id="scr" type="range" min="10" max="30" step="0.5" value="15"></label>
+  <button id="center">Recenter</button>
+  <button id="prev">Camera view</button>
+</div>
+
+<div id="start">
+  <div>
+    <h1>Window into 3D</h1>
+    <p>Uses your front camera to follow your head, so the screen acts like a window into a 3D box. For the best effect hold the phone still, close one eye, and move your head.</p>
+    <button class="main" id="go">Start camera</button>
+    <p style="margin-top:14px;font-size:12px">Nothing leaves your phone. The video is processed in your browser.</p>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x05060a, 3, 9);
+const camera = new THREE.PerspectiveCamera();
+camera.matrixAutoUpdate = true;
+
+// World units: 1 unit = screen height. The screen is the plane z = 0.
+let W = 1, H = 1;
+const DEPTH = 3;
+const room = new THREE.Group(); scene.add(room);
+const props = new THREE.Group(); scene.add(props);
+
+function gridPlane(w, h, nx, ny, color){
+  const pts = [];
+  for (let i = 0; i <= nx; i++){ const x = -w/2 + w*i/nx; pts.push(x,-h/2,0, x,h/2,0); }
+  for (let j = 0; j <= ny; j++){ const y = -h/2 + h*j/ny; pts.push(-w/2,y,0, w/2,y,0); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts,3));
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({color}));
+}
+
+function buildRoom(){
+  room.clear();
+  const c = 0x1fd1ff, n = 10;
+  const back = gridPlane(W, H, 8, Math.round(8*H/W), c); back.position.z = -DEPTH; room.add(back);
+  const floor = gridPlane(W, DEPTH, 8, n, c); floor.rotation.x = -Math.PI/2; floor.position.set(0,-H/2,-DEPTH/2); room.add(floor);
+  const ceil = floor.clone(); ceil.position.y = H/2; room.add(ceil);
+  const left = gridPlane(DEPTH, H, n, Math.round(8*H/W), c); left.rotation.y = Math.PI/2; left.position.set(-W/2,0,-DEPTH/2); room.add(left);
+  const right = left.clone(); right.position.x = W/2; room.add(right);
+}
+
+function target(r){
+  const g = new THREE.Group();
+  const cols = [0xffffff, 0xff3d7f, 0xffffff, 0xff3d7f];
+  cols.forEach((col,i) => {
+    const m = new THREE.Mesh(new THREE.RingGeometry(r*(i/cols.length), r*((i+1)/cols.length), 40),
+      new THREE.MeshBasicMaterial({color:col, side:THREE.DoubleSide}));
+    m.position.z = i*0.001; g.add(m);
+  });
+  return g;
+}
+
+function buildProps(){
+  props.clear();
+  // Targets on poles, some floating in front of the screen.
+  const spots = [[-.25,.15,-2.4],[.22,-.2,-1.6],[-.15,-.3,-0.9],[.2,.3,-0.4],[0,0,0.25],[-.28,.35,0.5]];
+  spots.forEach(([x,y,z]) => {
+    const t = target(0.09); t.position.set(x*W*2, y*H, z); props.add(t);
+    const pole = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x*W*2,y*H,-DEPTH), new THREE.Vector3(x*W*2,y*H,z-0.002)]);
+    props.add(new THREE.Line(pole, new THREE.LineBasicMaterial({color:0x4a5a70})));
+  });
+  // Spinning cubes for motion.
+  const cube = (s,x,y,z,col) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(s,s,s), new THREE.MeshStandardMaterial({color:col, roughness:.4, metalness:.2}));
+    m.position.set(x,y,z); m.userData.spin = true; props.add(m);
+  };
+  cube(.16, -W*.25, -H*.32, -1.2, 0xffa63d);
+  cube(.10,  W*.28,  H*.05, -2.2, 0x7cff6b);
+  cube(.08,  W*.05,  H*.2,   0.35, 0x8b6bff);
+  props.add(new THREE.AmbientLight(0xffffff, .6));
+  const dl = new THREE.DirectionalLight(0xffffff, 1.4); dl.position.set(1,2,2); props.add(dl);
+}
+
+function resize(){
+  renderer.setSize(innerWidth, innerHeight);
+  H = 1; W = innerWidth / innerHeight;
+  buildRoom(); buildProps();
+}
+addEventListener('resize', resize); resize();
+
+// ---------- eye position + off-axis projection ----------
+// Eye is in screen-height units, relative to screen centre. z = distance from screen.
+const eye = new THREE.Vector3(0, 0, 2.3);
+const goal = eye.clone();
+let offset = new THREE.Vector3(0,0,0);
+
+function updateCamera(){
+  const n = 0.05, f = 20, e = eye;
+  const s = n / e.z;
+  camera.position.copy(e);
+  camera.quaternion.identity();
+  camera.updateMatrixWorld();
+  camera.projectionMatrix.makePerspective((-W/2 - e.x)*s, (W/2 - e.x)*s, (H/2 - e.y)*s, (-H/2 - e.y)*s, n, f);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+// ---------- fallback: drag to move the "eye" ----------
+let dragging = false;
+renderer.domElement.addEventListener('pointerdown', () => dragging = true);
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging || tracking) return;
+  goal.x = (e.clientX / innerWidth - .5) * W * 2;
+  goal.y = -(e.clientY / innerHeight - .5) * 2;
+});
+
+// ---------- face tracking ----------
+let tracking = false, landmarker = null, video = $('cam'), lastT = -1;
+const HFOV_DEG = 70; // rough guess at a phone front camera's field of view across its long side
+const IPD_CM = 6.3;  // average distance between pupils
+
+async function startTracking(){
+  $('go').disabled = true; $('go').textContent = 'Loading…';
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}, audio:false});
+    video.srcObject = stream; await video.play();
+    const { FaceLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const opts = d => ({ baseOptions:{ modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate:d }, runningMode:'VIDEO', numFaces:1 });
+    try { landmarker = await FaceLandmarker.createFromOptions(files, opts('GPU')); }
+    catch { landmarker = await FaceLandmarker.createFromOptions(files, opts('CPU')); }
+    tracking = true;
+    $('start').style.display = 'none';
+    status('Tracking…');
+  }catch(err){
+    console.error(err);
+    $('go').disabled = false; $('go').textContent = 'Try again';
+    $('start').querySelector('p').textContent = 'Could not start the camera (' + (err.name || err.message) + '). The page must be opened over https, and camera access must be allowed. You can close this and drag to look around instead.';
+    $('start').addEventListener('click', e => { if (e.target.id !== 'go') $('start').style.display = 'none'; });
+  }
+}
+$('go').addEventListener('click', startTracking);
+
+function trackFrame(){
+  if (!tracking || video.readyState < 2) return;
+  const t = performance.now();
+  if (t === lastT) return; lastT = t;
+  const res = landmarker.detectForVideo(video, t);
+  const lm = res.faceLandmarks && res.faceLandmarks[0];
+  if (!lm){ status('No face found'); return; }
+  const vw = video.videoWidth, vh = video.videoHeight;
+  // Iris centres (468 / 473) are steadier than eye corners; fall back to corners.
+  const a = lm[468] || lm[33], b = lm[473] || lm[263];
+  const ax = a.x*vw, ay = a.y*vh, bx = b.x*vw, by = b.y*vh;
+  const ipdPx = Math.hypot(bx-ax, by-ay);
+  const fPx = Math.max(vw, vh) / (2*Math.tan(THREE.MathUtils.degToRad(HFOV_DEG/2)));
+  const distCm = fPx * IPD_CM / ipdPx;
+  const cx = (ax+bx)/2, cy = (ay+by)/2;
+  const xCm = -(cx - vw/2) * distCm / fPx;   // mirrored: the front camera faces you
+  const yCm = -(cy - vh/2) * distCm / fPx;
+  const scrCm = +$('scr').value, gain = +$('gain').value;
+  // The camera sits roughly at the top edge of the screen.
+  goal.set(xCm/scrCm*gain, (yCm/scrCm + 0.55)*gain, Math.max(0.6, distCm/scrCm));
+  goal.sub(offset);
+  status('Tracking · ' + distCm.toFixed(0) + ' cm away');
+}
+
+$('center').addEventListener('click', () => {
+  if (!tracking){ goal.set(0,0,2.3); return; }
+  offset.x += goal.x; offset.y += goal.y; offset.z = 0;
+});
+$('prev').addEventListener('click', () => { video.style.display = video.style.display === 'block' ? 'none' : 'block'; });
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  trackFrame();
+  eye.lerp(goal, Math.min(1, dt*14));
+  props.children.forEach(o => { if (o.userData.spin){ o.rotation.x += dt*.6; o.rotation.y += dt*.9; } });
+  updateCamera();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
