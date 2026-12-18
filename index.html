@@ -27,6 +27,8 @@
   <label>Strength <input id="gain" type="range" min="0.5" max="3" step="0.1" value="1.4"></label>
   <label>Screen height (cm) <input id="scr" type="range" min="10" max="30" step="0.5" value="15"></label>
   <button id="center">Recenter</button>
+  <button id="fx">Flip ↔</button>
+  <button id="fy">Flip ↕</button>
   <button id="prev">Camera view</button>
 </div>
 
@@ -148,6 +150,9 @@ addEventListener('pointermove', e => {
 let tracking = false, landmarker = null, video = $('cam'), lastT = -1;
 const HFOV_DEG = 70; // rough guess at a phone front camera's field of view across its long side
 const IPD_CM = 6.3;  // average distance between pupils
+// Direction of tracking on each axis; some phones mirror the front camera.
+let flip = {x: 1, y: 1};
+try { flip = JSON.parse(localStorage.getItem('flip')) || flip; } catch {}
 
 async function startTracking(){
   $('go').disabled = true; $('go').textContent = 'Loading…';
@@ -186,8 +191,8 @@ function trackFrame(){
   const fPx = Math.max(vw, vh) / (2*Math.tan(THREE.MathUtils.degToRad(HFOV_DEG/2)));
   const distCm = fPx * IPD_CM / ipdPx;
   const cx = (ax+bx)/2, cy = (ay+by)/2;
-  const xCm = -(cx - vw/2) * distCm / fPx;   // mirrored: the front camera faces you
-  const yCm = -(cy - vh/2) * distCm / fPx;
+  const xCm = (cx - vw/2) * distCm / fPx * flip.x;
+  const yCm = -(cy - vh/2) * distCm / fPx * flip.y;
   const scrCm = +$('scr').value, gain = +$('gain').value;
   // The camera sits roughly at the top edge of the screen.
   goal.set(xCm/scrCm*gain, (yCm/scrCm + 0.55)*gain, Math.max(0.6, distCm/scrCm));
@@ -199,6 +204,9 @@ $('center').addEventListener('click', () => {
   if (!tracking){ goal.set(0,0,2.3); return; }
   offset.x += goal.x; offset.y += goal.y; offset.z = 0;
 });
+const saveFlip = () => { try { localStorage.setItem('flip', JSON.stringify(flip)); } catch {} offset.set(0,0,0); };
+$('fx').addEventListener('click', () => { flip.x *= -1; saveFlip(); });
+$('fy').addEventListener('click', () => { flip.y *= -1; saveFlip(); });
 $('prev').addEventListener('click', () => { video.style.display = video.style.display === 'block' ? 'none' : 'block'; });
 
 // ---------- loop ----------
